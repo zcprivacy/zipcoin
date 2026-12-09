@@ -11,6 +11,14 @@ const zAddress = z.string().transform((v, ctx) => {
   }
 });
 const zHex = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'expected a 32-byte hex private key');
+const zHttpsUrl = z.string().refine((v) => {
+  try {
+    const u = new URL(v.trim());
+    return u.protocol === 'https:' && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}, 'expected an https:// URL without credentials');
 
 export type Role = 'indexer' | 'asp' | 'relayer' | 'api';
 
@@ -41,6 +49,8 @@ const schema = z.object({
   ASP_BLOCKLIST: z.string().default(''),
   ASP_POLICY_VERSION: z.string().default('1'),
   SANCTIONS_ORACLE: zAddress.optional(),
+  SANCTIONS_API_URL: zHttpsUrl.optional(),
+  SANCTIONS_API_KEY: z.string().optional(),
   POSTMAN_PRIVATE_KEY: zHex.optional(),
   PINATA_JWT: z.string().optional(),
 
@@ -73,6 +83,8 @@ export interface Config {
   aspBlocklist: Set<string>;
   aspPolicyVersion: string;
   sanctionsOracle?: Address;
+  sanctionsApiUrl?: string;
+  sanctionsApiKey?: string;
   postmanPrivateKey?: Hex;
   pinataJwt?: string;
   relayerPrivateKey?: Hex;
@@ -82,7 +94,11 @@ export interface Config {
   relayerMinWithdraw: bigint;
 }
 
-/** Chainalysis sanctions oracle on Ethereum mainnet: `isSanctioned(address) view returns (bool)`. */
+/**
+ * Chainalysis sanctions oracle on Ethereum mainnet: `isSanctioned(address) view returns (bool)`.
+ * Note: Chainalysis stopped updating this public contract in March 2026. Set `SANCTIONS_API_URL`
+ * (or override `SANCTIONS_ORACLE` with another maintained deployment) for post-March 2026 updates.
+ */
 const CHAINALYSIS_MAINNET: Address = '0x40C57923924B5c5c5455c48D93317139ADDaC8fb';
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -131,6 +147,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ),
     aspPolicyVersion: e.ASP_POLICY_VERSION,
     sanctionsOracle,
+    sanctionsApiUrl: e.SANCTIONS_API_URL?.replace(/\/+$/, ''),
+    sanctionsApiKey: e.SANCTIONS_API_KEY || undefined,
     postmanPrivateKey: e.POSTMAN_PRIVATE_KEY as Hex | undefined,
     pinataJwt: e.PINATA_JWT,
     relayerPrivateKey: e.RELAYER_PRIVATE_KEY as Hex | undefined,

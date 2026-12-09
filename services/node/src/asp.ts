@@ -12,6 +12,7 @@ import { bus } from './events.js';
 import type { Logger } from './logger.js';
 
 const PENDING_KEY = 'asp:pending';
+const SANCTIONS_API_TIMEOUT_MS = 8_000;
 
 const sanctionsAbi = [
   {
@@ -30,9 +31,9 @@ const sanctionsAbi = [
  *
  * Policy, in order:
  *   1. depositor on the operator blocklist           -> rejected
- *   2. depositor flagged by the sanctions oracle      -> rejected
- *   3. deposit younger than ASP_DELAY_SECONDS         -> wait
- *   4. otherwise                                      -> approved
+ *   2. depositor flagged by the sanctions oracle/API -> rejected
+ *   3. deposit younger than ASP_DELAY_SECONDS        -> wait
+ *   4. otherwise                                     -> approved
  *
  * A rejected deposit can always leave through ragequit; rejection only withholds private spending.
  */
@@ -83,6 +84,11 @@ export class Postman {
 
   private async evaluate(deposit: DepositRow): Promise<{ status: 'approved' | 'rejected'; reason: string | null }> {
     if (this.cfg.aspBlocklist.has(deposit.depositor)) return { status: 'rejected', reason: 'blocklist' };
+    if (this.cfg.sanctionsApiUrl) {
+      if (await this.checkSanctionsApi(deposit.depositor)) {
+        return { status: 'rejected', reason: 'sanctions-api' };
+      }
+    }
     if (this.cfg.sanctionsOracle) {
       const flagged = await this.client.readContract({
         address: this.cfg.sanctionsOracle,
@@ -93,6 +99,29 @@ export class Postman {
       if (flagged) return { status: 'rejected', reason: 'sanctions-oracle' };
     }
     return { status: 'approved', reason: null };
+  }
+
+  private async checkSanctionsApi(depositor: string): Promise<boolean> {
+    const base = new URL(this.cfg.sanctionsApiUrl!);
+    if (base.protocol !== 'https:' || base.username || base.password) {
+      throw new Error('SANCTIONS_API_URL must use an https:// origin without credentials');
+    }
+    const basePath = base.pathname.replace(/\/+$/, '');
+    const endpoint = new URL(base.origin);
+    endpoint.pathname = `${basePath}/v1/check/${encodeURIComponent(depositor)}`;
+    endpoint.searchParams.set('only', 'sanctions');
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (this.cfg.sanctionsApiKey) headers.Authorization = `Bearer ${this.cfg.sanctionsApiKey}`;
+    const res = await fetch(
+      endpoint.toString(),
+      { headers, signal: AbortSignal.timeout(SANCTIONS_API_TIMEOUT_MS) },
+    );
+    if (!res.ok) throw new Error(`sanctions API returned HTTP ${res.status}`);
+    const body = (await res.json()) as { sanctions?: { complete?: unknown; status?: unknown } };
+    if (body.sanctions?.complete !== true) throw new Error('sanctions API response was incomplete');
+    if (body.sanctions.status === 'SANCTIONED') return true;
+    if (body.sanctions.status === 'NONE' || body.sanctions.status === 'UNSANCTIONED') return false;
+    throw new Error(`unexpected sanctions API status: ${String(body.sanctions.status)}`);
   }
 
   /* ---------- publishing ---------- */
